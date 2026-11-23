@@ -193,7 +193,7 @@ BESPOKE_LAUNCH_CASES = frozenset({"copilot_cli", "antigravity_cli"})
 #: Delivering providers that persist MCP config at ``cao install`` time and never
 #: re-read the profile at launch, so there is no launch artifact to inspect.
 #: Covered by ``test_mcp_delivery.py`` against the real written config file.
-INSTALL_TIME_DELIVERY = frozenset({"kiro_cli", "opencode_cli"})
+INSTALL_TIME_DELIVERY = frozenset({"kiro_cli", "opencode_cli", "shai_cli"})
 
 
 class TestEveryDeliveringProviderIsCovered:

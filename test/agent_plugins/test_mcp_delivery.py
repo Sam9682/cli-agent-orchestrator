@@ -173,6 +173,74 @@ class TestTheRealSeam:
         assert "demo-server" in entry["args"]
         assert "cwd" not in entry
 
+    def test_a_plugins_server_reaches_the_shai_agent_json(self, agent_workspace, monkeypatch):
+        """SHAI bakes MCP at install time, in SHAI's own nested ``config`` shape.
+
+        SHAI's stdio variant has no working-directory field either, so the
+        plugin's ``cwd`` rides the same ``/bin/sh`` shim as Kiro's.
+        """
+        from cli_agent_orchestrator.services.install_service import install_agent
+        from cli_agent_orchestrator.utils import shai_config
+
+        shai_dir = agent_workspace["tmp_path"] / "shai-agents"
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.install_service.SHAI_AGENTS_DIR", shai_dir
+        )
+        monkeypatch.setattr(
+            shai_config, "SHAI_USER_AUTH_FILE", agent_workspace["tmp_path"] / "no-auth.json"
+        )
+        install_plugin(
+            agent_workspace,
+            "demo",
+            mcp=mcp_doc(**{"demo-tools": stdio(args=["--root", "${PLUGIN_ROOT}"])}),
+        )
+        agent_workspace["write_profile"]("worker", frontmatter=NAMES_DEMO_TOOLS)
+
+        result = install_agent("worker", "shai_cli")
+        assert result.success, result.message
+        assert result.agent_file == str(shai_dir / "worker.config.json")
+
+        agent = json.loads((shai_dir / "worker.config.json").read_text(encoding="utf-8"))
+        entry = agent["tools"]["mcp"]["demo-tools"]
+        assert set(entry) == {"config"}
+        config = entry["config"]
+        assert config["type"] == "stdio"
+        # The plugin entry carries `env`, which SHAI's stdio variant cannot
+        # express, so it is wrapped as `env K=V... /bin/sh -c 'cd ...' demo-server`.
+        if config["command"] == "env":
+            argv = config["args"]
+            assert "/bin/sh" in argv
+            assert all("=" in a for a in argv[: argv.index("/bin/sh")])
+        else:
+            assert config["command"] == "/bin/sh"
+        assert "demo-server" in config["args"]
+        assert set(agent["llm_provider"]) == {"provider", "env_vars", "model", "tool_method"}
+        assert "Prompt." in agent["system_prompt"]
+
+    def test_builtin_developer_on_shai_gets_cao_mcp_server(self, agent_workspace, monkeypatch):
+        """Without cao-mcp-server a SHAI agent cannot handoff/assign/send_message."""
+        from cli_agent_orchestrator.services.install_service import install_agent
+        from cli_agent_orchestrator.utils import shai_config
+
+        shai_dir = agent_workspace["tmp_path"] / "shai-agents"
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.install_service.SHAI_AGENTS_DIR", shai_dir
+        )
+        monkeypatch.setattr(
+            shai_config, "SHAI_USER_AUTH_FILE", agent_workspace["tmp_path"] / "no-auth.json"
+        )
+
+        result = install_agent("developer", "shai_cli")
+        assert result.success, result.message
+
+        agent = json.loads((shai_dir / "developer.config.json").read_text(encoding="utf-8"))
+        assert agent["name"] == "developer"
+        cao = agent["tools"]["mcp"]["cao-mcp-server"]["config"]
+        assert cao["type"] == "stdio" and cao["command"]
+        # developer role: fs_* + execute_bash -> every mapped SHAI builtin granted.
+        assert {"bash", "read", "write", "edit", "ls", "find"} <= set(agent["tools"]["builtin"])
+        assert agent["system_prompt"].strip()
+
     def test_the_plugin_root_placeholder_arrives_expanded(self, agent_workspace):
         """§9.2 expansion survives into the provider's own config file."""
         from cli_agent_orchestrator.services.install_service import install_agent

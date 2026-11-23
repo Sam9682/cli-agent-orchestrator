@@ -105,6 +105,9 @@ _UNSCOPED_DOCS = [
     "kiro-cli.md",
     "claude-code.md",
     "copilot-cli.md",
+    # Gained an agent-plugin MCP-delivery note when shai_cli started baking MCP at
+    # install time. CAO's own noun throughout; SHAI has no plugin system of its own.
+    "shai.md",
     # PR #1000 (#827): "What an approval does not cover" names agent-plugin MCP
     # delivery as a launch input outside plan_id. CAO's own noun, qualified.
     "workflows.md",

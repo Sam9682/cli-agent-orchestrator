@@ -22,9 +22,13 @@ module enumerates both shapes for discovery.
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from cli_agent_orchestrator.constants import SHAI_AGENTS_DIR, SHAI_USER_AGENTS_DIR
+from cli_agent_orchestrator.constants import (
+    SHAI_AGENTS_DIR,
+    SHAI_USER_AGENTS_DIR,
+    SHAI_USER_CONFIG_DIR,
+)
 from cli_agent_orchestrator.utils.path_validation import (
     safe_join_under_base,
     validate_path_component,
@@ -33,7 +37,30 @@ from cli_agent_orchestrator.utils.path_validation import (
 logger = logging.getLogger(__name__)
 
 #: Primary SHAI agent-config suffix (``{name}.config.json``).
-_AGENT_CONFIG_SUFFIX = ".config.json"
+AGENT_CONFIG_SUFFIX = ".config.json"
+_AGENT_CONFIG_SUFFIX = AGENT_CONFIG_SUFFIX
+
+#: SHAI's native auth/provider file. Read only to pick the default
+#: ``llm_provider``; its ``env_vars`` (API keys) are never copied anywhere.
+SHAI_USER_AUTH_FILE = SHAI_USER_CONFIG_DIR / "auth.config.json"
+
+#: ``llm_provider`` written when the user has no SHAI auth config to mirror.
+#: SHAI deserializes ``llm_provider`` strictly: ``provider``, ``env_vars``,
+#: ``model`` and ``tool_method`` are ALL required (verified against SHAI's own
+#: ``shai list agent``: an empty object reports ``missing field `provider```,
+#: and omitting either of the others reports that field). OVHcloud serves an
+#: anonymous default endpoint with this model (see PROBE_NOTES).
+DEFAULT_LLM_PROVIDER: Dict[str, Any] = {
+    "provider": "ovhcloud",
+    "env_vars": {},
+    "model": "gpt-oss-120b",
+    "tool_method": "FunctionCall",
+}
+
+#: CAO transport name -> SHAI ``McpConfig`` ``type`` tag. SHAI's enum is
+#: ``stdio | http | sse`` and rejects ``streamable-http`` outright ("unknown
+#: variant"), so CAO's spelling is translated rather than passed through.
+_SHAI_URL_TRANSPORTS = {"streamable-http": "http", "http": "http", "sse": "sse"}
 #: Legacy SHAI agent-config suffix (``{name}.config``), still read by SHAI.
 _LEGACY_AGENT_CONFIG_SUFFIX = ".config"
 
@@ -229,6 +256,101 @@ def _tools_from_allowlist(allowed_tools: List[str]) -> Dict[str, Any]:
     }
 
 
+def default_llm_provider(
+    model: Optional[str] = None, auth_file: Optional[Path] = None
+) -> Dict[str, Any]:
+    """Return a complete SHAI ``llm_provider`` block for a CAO-managed agent.
+
+    Mirrors what a bare ``shai`` session would use: the ``selected_provider``
+    entry of the user's native ``auth.config.json`` (``provider``, ``model``,
+    ``tool_method``). ``env_vars`` is ALWAYS written empty -- that is where SHAI
+    keeps API keys, and CAO must never copy credentials into its own tree. SHAI
+    falls back to the native auth file for credentials (see docs/shai.md
+    "Config isolation"), exactly as the user's own agents written with
+    ``env_vars: {}`` do.
+
+    Falls back to :data:`DEFAULT_LLM_PROVIDER` when the auth file is absent,
+    unreadable, or malformed. A non-empty ``model`` (the profile's ``model:``)
+    overrides the model in either case -- SHAI has no per-launch model flag, so
+    install time is the only place a profile's model can take effect.
+    """
+    block = dict(DEFAULT_LLM_PROVIDER)
+    path = auth_file if auth_file is not None else SHAI_USER_AUTH_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        providers = data.get("providers") or []
+        index = data.get("selected_provider", 0)
+        selected = providers[index] if isinstance(index, int) else None
+        if isinstance(selected, dict):
+            for key in ("provider", "model", "tool_method"):
+                value = selected.get(key)
+                if isinstance(value, str) and value:
+                    block[key] = value
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError, IndexError, TypeError) as exc:
+        logger.warning("Could not read SHAI auth config %s for defaults: %s", path, exc)
+    block["env_vars"] = {}
+    if model:
+        block["model"] = model
+    return block
+
+
+def to_shai_mcp_servers(
+    mcp_servers: Optional[Mapping[str, Any]],
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Translate CAO ``mcpServers`` into SHAI's ``tools.mcp`` map.
+
+    SHAI wraps every server as ``{"config": <McpConfig>}`` where ``McpConfig``
+    is internally tagged on ``type``: ``{"type": "stdio", "command", "args"}``,
+    ``{"type": "http", "url"}`` or ``{"type": "sse", "url"}``. The flat
+    ``{"type": "stdio", "command": ...}`` shape other providers accept is
+    rejected by SHAI with ``missing field `config```.
+
+    SHAI's stdio variant carries only ``command`` and ``args``. A server's
+    ``env`` is therefore delivered through ``env K=V ... <command> <args>`` so
+    it is honoured rather than silently dropped. A plugin ``cwd`` has already
+    been folded into the command by the shared ``/bin/sh`` shim upstream
+    (``PROVIDER_CWD_DELIVERY["shai_cli"] == "shim"``).
+
+    Returns ``(servers, skipped)``: entries with neither a usable command nor a
+    supported url are skipped and named, never written half-formed.
+    """
+    servers: Dict[str, Any] = {}
+    skipped: List[str] = []
+    for name, raw in (mcp_servers or {}).items():
+        if hasattr(raw, "model_dump"):
+            raw = raw.model_dump(exclude_none=True)
+        if not isinstance(raw, Mapping):
+            skipped.append(name)
+            continue
+        command = raw.get("command")
+        url = raw.get("url")
+        if isinstance(command, str) and command:
+            raw_args = raw.get("args") or []
+            args = [str(a) for a in raw_args] if isinstance(raw_args, (list, tuple)) else []
+            env = raw.get("env") or {}
+            if isinstance(env, Mapping) and env:
+                args = [f"{k}={v}" for k, v in env.items()] + [command, *args]
+                command = "env"
+            servers[name] = {"config": {"type": "stdio", "command": command, "args": args}}
+        elif isinstance(url, str) and url:
+            transport = _SHAI_URL_TRANSPORTS.get(str(raw.get("type") or "http"))
+            if transport is None:
+                skipped.append(name)
+                continue
+            servers[name] = {"config": {"type": transport, "url": url}}
+        else:
+            skipped.append(name)
+    if skipped:
+        logger.warning(
+            "SHAI cannot express MCP server(s) %s (need a command or an "
+            "http/sse url); they were not installed",
+            ", ".join(sorted(skipped)),
+        )
+    return servers, skipped
+
+
 def install_managed_agent(
     profile: str,
     *,
@@ -237,6 +359,7 @@ def install_managed_agent(
     llm_provider: Optional[Dict[str, Any]] = None,
     tools: Optional[Dict[str, Any]] = None,
     allowed_tools: Optional[List[str]] = None,
+    mcp_servers: Optional[Mapping[str, Any]] = None,
     agents_dir: Path = SHAI_AGENTS_DIR,
 ) -> Path:
     """Write a CAO-managed SHAI profile into ``SHAI_AGENTS_DIR``, returning its path.
@@ -323,7 +446,11 @@ def install_managed_agent(
         "name": profile,
         "description": description,
         "system_prompt": system_prompt,
-        "llm_provider": dict(llm_provider or {}),
+        # SHAI rejects an incomplete llm_provider (every field is required), so
+        # an omitted block means "what bare shai would use", never ``{}``.
+        "llm_provider": (
+            dict(llm_provider) if llm_provider is not None else default_llm_provider()
+        ),
         # A resolved CAO allowlist is the source of truth when supplied; it is
         # translated once through TOOL_MAPPING["shai_cli"] so builtin and
         # builtin_excluded stay exactly complementary (Property 8). Otherwise a
@@ -334,6 +461,12 @@ def install_managed_agent(
             else _normalize_tools(tools)
         ),
     }
+    if mcp_servers:
+        # Layer the MCP wiring (cao-mcp-server + any plugin servers) over the
+        # tool block. Without cao-mcp-server a SHAI agent has no handoff /
+        # assign / send_message and cannot take part in orchestration.
+        translated, _skipped = to_shai_mcp_servers(mcp_servers)
+        agent_config["tools"]["mcp"].update(translated)
 
     # Atomic write: temp file in the same directory + os.replace, so a reader
     # never sees a partial file and an interrupted write leaves the prior config

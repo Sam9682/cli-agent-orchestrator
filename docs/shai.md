@@ -77,6 +77,47 @@ environment variable exists if a launch-scoped override is ever needed, but the
 normal path is to set the model in the agent JSON at install time. CAO's
 `honors_model` is `False` for this provider.
 
+## What `cao install` writes
+
+`cao install <agent> --provider shai_cli` writes
+`~/.aws/shai_xdg/shai/agents/<agent>.config.json`, which is the file
+`shai -a <agent>` loads at launch:
+
+```jsonc
+{
+  "name": "developer",
+  "description": "Developer Agent in a multi-agent system",
+  "system_prompt": "<profile prompt + CAO skill catalog>",
+  "llm_provider": { "provider": "ovhcloud", "env_vars": {}, "model": "...", "tool_method": "FunctionCall" },
+  "tools": {
+    "builtin": ["bash", "read", "write", "edit", "ls", "find"],
+    "builtin_excluded": [],
+    "mcp": {
+      "cao-mcp-server": { "config": { "type": "stdio", "command": "...", "args": [] } }
+    }
+  }
+}
+```
+
+- **`llm_provider`**: SHAI requires all four fields. CAO copies `provider`,
+  `model` and `tool_method` from the provider selected in your native
+  `~/.config/shai/auth.config.json`, and uses the profile's `model:` when it has
+  one. `env_vars` is always written empty, so your API keys are never copied
+  into the CAO tree. SHAI reads credentials from the native auth file. Without
+  an auth file, CAO falls back to `ovhcloud` / `gpt-oss-120b`.
+- **`tools.mcp`**: the profile's `mcpServers` (including `cao-mcp-server`,
+  which provides `handoff`, `assign` and `send_message`) plus any Agent Plugin
+  MCP servers. SHAI expects each server nested under `config`, with `type` set
+  to `stdio`, `http` or `sse`. CAO's `streamable-http` is written as `http`.
+  SHAI's stdio entry has no `env` or `cwd` field, so a server's `env` is passed
+  through an `env K=V … <command>` wrapper and an Agent Plugin's `cwd` through the
+  shared `/bin/sh` shim.
+- **`system_prompt`**: the profile's `system_prompt` (or its body), followed by
+  the CAO skill catalog.
+
+Re-run `cao install` after changing the profile. Installing or removing an
+Agent Plugin re-writes every installed SHAI agent automatically.
+
 ## Config isolation
 
 SHAI resolves its config root from `XDG_CONFIG_HOME` (falling back to

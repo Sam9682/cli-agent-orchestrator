@@ -119,17 +119,17 @@ PROVIDER_TRANSPORTS: Dict[str, frozenset] = {
     "omp": _ALL_TRANSPORTS,
     "grok_cli": _ALL_TRANSPORTS,
     "mcode": _ALL_TRANSPORTS,
+    # ``shai_cli`` bakes MCP into its agent JSON at ``cao install``
+    # (``shai_config.to_shai_mcp_servers``): stdio as ``{"type": "stdio",
+    # "command", "args"}``, urls as SHAI's ``http``/``sse`` variants, with CAO's
+    # ``streamable-http`` translated to SHAI's ``http`` (SHAI rejects the CAO
+    # spelling as an unknown variant).
+    "shai_cli": _ALL_TRANSPORTS,
     # No MCP delivery path at all. An empty set, not stdio-only: these providers
     # build no MCP configuration whatsoever, so reporting a *skip* per server is
     # the honest answer and "stdio is deliverable" would be a false claim. The
     # delivery-matrix test derives its expectations from this table, so the two
     # cannot drift.
-    #
-    # ``shai_cli`` builds no plugin MCP configuration: its managed agent JSON
-    # always writes ``tools.mcp = {}`` (utils/shai_config.py) and the provider has
-    # no ``with_plugin_mcp`` wiring, so — like hermes/mock_cli — it has no MCP
-    # delivery path and reports an empty set rather than the stdio-only default.
-    "shai_cli": frozenset(),
     "hermes": frozenset(),
     "mock_cli": frozenset(),
 }
@@ -184,9 +184,8 @@ PROVIDER_CWD_DELIVERY: Dict[str, str] = {
     "cursor_cli": "shim",
     "copilot_cli": "shim",
     "omp": "shim",
-    # ``shai_cli`` builds no MCP configuration at all (see PROVIDER_TRANSPORTS),
-    # so there is nothing to carry a working directory for.
-    "shai_cli": "none",
+    # SHAI's ``McpConfig::Stdio`` carries only ``command`` and ``args``.
+    "shai_cli": "shim",
     "hermes": "none",
     "mock_cli": "none",
 }

@@ -20,7 +20,7 @@
 
 # CLI Agent Orchestrator (CAO)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) 
 
 [![PyPI version](https://img.shields.io/pypi/v/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Python versions](https://img.shields.io/pypi/pyversions/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)

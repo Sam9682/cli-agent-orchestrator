@@ -32,6 +32,7 @@ from cli_agent_orchestrator.constants import (
     DEFAULT_PROVIDER,
     KIRO_AGENTS_DIR,
     OPENCODE_AGENTS_DIR,
+    SHAI_AGENTS_DIR,
     SKILLS_DIR,
 )
 from cli_agent_orchestrator.models.copilot_agent import CopilotAgentConfig
@@ -44,7 +45,7 @@ from cli_agent_orchestrator.providers.kiro_identity import (
     require_kiro_agent_defined,
 )
 from cli_agent_orchestrator.services.profile_store import write_profile
-from cli_agent_orchestrator.utils import agent_profiles, opencode_config
+from cli_agent_orchestrator.utils import agent_profiles, opencode_config, shai_config
 from cli_agent_orchestrator.utils.agent_profiles import (
     _read_agent_profile_source,
     parse_agent_profile_text,
@@ -1141,6 +1142,8 @@ def _provider_artifact_path(provider: str, profile_name: str) -> Optional[Path]:
         return COPILOT_AGENTS_DIR / f"{safe_filename}.agent.md"
     if _is_opencode(provider):
         return OPENCODE_AGENTS_DIR / f"{to_opencode_agent_id(profile_name)}.md"
+    if provider == ProviderType.SHAI_CLI.value:
+        return SHAI_AGENTS_DIR / f"{safe_filename}{shai_config.AGENT_CONFIG_SUFFIX}"
     return None
 
 
@@ -1353,6 +1356,7 @@ _ARTIFACT_PROVIDERS = (
     ProviderType.KIRO_CLI.value,
     ProviderType.COPILOT_CLI.value,
     ProviderType.OPENCODE_CLI.value,
+    ProviderType.SHAI_CLI.value,
 )
 
 
@@ -1410,6 +1414,8 @@ def _artifact_suffix(provider: str) -> str:
         return ".json"
     if provider == ProviderType.COPILOT_CLI.value:
         return ".agent.md"
+    if provider == ProviderType.SHAI_CLI.value:
+        return shai_config.AGENT_CONFIG_SUFFIX
     return ".md"
 
 
@@ -2153,6 +2159,33 @@ def install_agent(
                 allowed_tools=allowed_tools,
             )
 
+        elif provider == ProviderType.SHAI_CLI.value:
+            # SHAI reads everything from one agent JSON at launch
+            # (``shai -a <name>`` under XDG_CONFIG_HOME=SHAI_XDG_HOME), so the
+            # prompt, tool policy, model and MCP wiring are all baked here.
+            #
+            # - Prompt: SHAI has no CAO skill discovery, so the skill catalog is
+            #   composed into the system prompt (as for Copilot). Refreshed on
+            #   every plugin change by refresh_installed_agents_for_plugin_mcp.
+            # - Tools: NATIVE install-time enforcement via builtin /
+            #   builtin_excluded derived from the resolved allowlist.
+            # - Model: SHAI has no --model flag, so the profile's model is
+            #   pinned in llm_provider; provider/tool_method mirror the user's
+            #   selected SHAI provider, never its credentials.
+            # - MCP: cao-mcp-server plus any delivered plugin servers, already
+            #   merged (and cwd-shimmed) into profile.mcpServers above.
+            base_prompt = (profile.system_prompt or profile.prompt or "").strip()
+            system_prompt = compose_agent_prompt(profile, base_prompt=base_prompt) or base_prompt
+            agent_file = shai_config.install_managed_agent(
+                safe_filename,
+                description=profile.description or "",
+                system_prompt=system_prompt,
+                llm_provider=shai_config.default_llm_provider(model=profile.model),
+                allowed_tools=allowed_tools,
+                mcp_servers=profile.mcpServers,
+                agents_dir=SHAI_AGENTS_DIR,
+            )
+
         return InstallResult(
             success=True,
             message=f"Agent '{profile.name}' installed successfully",
@@ -2247,6 +2280,10 @@ def refresh_installed_agents_for_plugin_mcp() -> List[str]:
             (
                 ProviderType.OPENCODE_CLI.value,
                 OPENCODE_AGENTS_DIR / f"{to_opencode_agent_id(agent_name)}.md",
+            ),
+            (
+                ProviderType.SHAI_CLI.value,
+                SHAI_AGENTS_DIR / f"{safe_filename}{shai_config.AGENT_CONFIG_SUFFIX}",
             ),
         ):
             # Only re-materialize what is actually installed. Installing an agent

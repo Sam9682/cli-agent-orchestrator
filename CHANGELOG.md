@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **`cao install --provider shai_cli` now writes the SHAI agent.** Previously no
+  `~/.aws/shai_xdg/shai/agents/<name>.config.json` was written, so `shai -a <name>` had no CAO
+  agent to load. The installed JSON now carries the profile prompt and skill catalog, the native
+  `builtin`/`builtin_excluded` tool policy, a complete `llm_provider` (SHAI rejects a partial one;
+  copied from the user's selected SHAI provider without its credentials, with the profile's
+  `model:` applied), and `tools.mcp` containing `cao-mcp-server` and Agent Plugin servers in SHAI's
+  nested `{"config": {"type": ...}}` shape. Agent Plugin MCP servers now reach `shai_cli`
+  (install-time delivery, cwd via the `/bin/sh` shim), and the web UI's fallback provider list
+  includes `shai_cli`.
 - **Kiro launches refuse an agent that kiro-cli would not run** (#1074). kiro-cli does not fail on
   an unknown `--agent`. It prints `agent "<name>" not found, using "kiro_default"` and starts its
   built-in default agent, which has every built-in tool, so launching a profile that was not

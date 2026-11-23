@@ -265,9 +265,12 @@ def test_non_git_plan_ids_bind_root_and_git_golden_is_unchanged(tmp_path, monkey
             "worktree_state": {"status": "clean"},
         },
     )
+    # Re-pinned when ``shai_cli`` gained a per-agent install artifact: its agent JSON
+    # (tools, prompt, MCP) is what a SHAI step executes, so it joined the plan-identity
+    # inputs (``installed_artifact_paths``) alongside Kiro/Copilot/OpenCode.
     assert (
         _frozen()["plan_id"]
-        == "plan-v2:c89991b472d5f8aed662a8677d00770f3ae19224d17c95112f3863545f248d38"
+        == "plan-v2:f474c9bc1a70a3757532844295ab0acbd471f9be2e40d60229bd36507288a10f"
     )
 
 
@@ -461,6 +464,7 @@ def _store(tmp_path, monkeypatch, **profiles) -> None:
         "KIRO_AGENTS_DIR",
         "COPILOT_AGENTS_DIR",
         "OPENCODE_AGENTS_DIR",
+        "SHAI_AGENTS_DIR",
         "AGENT_CONTEXT_DIR",
     ):
         monkeypatch.setattr(install_service, attr, tmp_path / "install" / attr.lower())
