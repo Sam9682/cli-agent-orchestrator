@@ -5782,6 +5782,13 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     f"({actual_lines} lines in buffer)]\n{full_output}"
                 )
 
+    except OutputExtractionError as e:
+        # Retryable by contract: the response marker is simply not in the
+        # scrollback yet (e.g. a client polling while the agent is still
+        # processing). The caller receives the exception, so this is not a
+        # server fault and must not log at ERROR once per poll.
+        logger.info("No response available yet from terminal %s: %s", terminal_id, e)
+        raise
     except Exception as e:
         logger.error(f"Failed to get output from terminal {terminal_id}: {e}")
         raise

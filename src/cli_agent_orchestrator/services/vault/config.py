@@ -317,7 +317,14 @@ class VaultConfig(BaseModel):
         # click-through. ``warnings`` stays as the status-visible channel for
         # future config observations.
         self._warnings = ()
-        if self.max_recall_body_chars > MEMORY_SCOPE_BUDGET_CHARS:
+        # Only an explicit setting is worth a warning. The shipped default
+        # (4096) is above the injection budget by design, and this validator
+        # runs on every config load, so warning on the default logs the same
+        # line several times per request without anything the user can fix.
+        if (
+            "max_recall_body_chars" in self.model_fields_set
+            and self.max_recall_body_chars > MEMORY_SCOPE_BUDGET_CHARS
+        ):
             logger.warning(
                 "max_recall_body_chars=%s exceeds the injection scope budget %s; "
                 "the injection renderer requires its own lower cap",

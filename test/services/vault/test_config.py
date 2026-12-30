@@ -311,6 +311,14 @@ def test_warn_and_inject_loads_without_a_warning(tmp_path, caplog):
     assert "secret_gate='warn' with inject=true" not in caplog.text
 
 
+def test_recall_budget_default_does_not_warn(tmp_path, caplog):
+    document = _document(str(tmp_path))
+    del document["max_recall_body_chars"]
+    _load(document)
+
+    assert "exceeds the injection scope budget" not in caplog.text
+
+
 def test_recall_budget_warns_when_it_exceeds_the_injection_scope_budget(tmp_path, caplog):
     _load(_document(str(tmp_path)))
 
