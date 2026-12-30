@@ -7,14 +7,84 @@ complete it before creating a backend session, database row, or provider.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
+import shutil
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional, Sequence
 
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine
 
+logger = logging.getLogger(__name__)
+
 ProbeRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _env_timeout(name: str, default: float) -> float:
+    """Read a positive float timeout from the environment, else ``default``."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r; using %.1fs", name, raw, default)
+        return default
+    return value if value > 0 else default
+
+
+# ``kiro-cli chat --help`` boots the chat wrapper and takes ~4-5s on an idle
+# host; with several Kiro agents already running it regularly exceeds 10s, which
+# made every terminal creation fail with a probe timeout. Default generously and
+# allow operators to tune it.
+DEFAULT_CHAT_HELP_TIMEOUT = _env_timeout("CAO_KIRO_CHAT_HELP_TIMEOUT_S", 30.0)
+DEFAULT_PROBE_TIMEOUT = _env_timeout("CAO_KIRO_PROBE_TIMEOUT_S", 5.0)
+
+# Successful probe outputs of the real ``kiro-cli`` binary are cached per binary
+# fingerprint (path, mtime, size): help/version output cannot change unless the
+# binary does, and re-running ``chat --help`` for every terminal is slow and
+# contends badly under concurrent launches. The lock also collapses concurrent
+# first probes into a single subprocess run.
+_PROBE_CACHE: dict[tuple[object, ...], subprocess.CompletedProcess[str]] = {}
+_PROBE_CACHE_LOCK = threading.Lock()
+
+
+def _kiro_binary_fingerprint() -> Optional[tuple[object, ...]]:
+    path = shutil.which("kiro-cli")
+    if path is None:
+        return None
+    try:
+        real = os.path.realpath(path)
+        stat = os.stat(real)
+    except OSError:
+        return None
+    return (real, stat.st_mtime_ns, stat.st_size)
+
+
+def _cached_subprocess_run(command: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` that memoizes successful results for the current binary."""
+    fingerprint = _kiro_binary_fingerprint()
+    if fingerprint is None:
+        return subprocess.run(list(command), **kwargs)  # type: ignore[call-overload]
+    key = (fingerprint, tuple(command))
+    with _PROBE_CACHE_LOCK:
+        cached = _PROBE_CACHE.get(key)
+        if cached is not None:
+            return cached
+        result = subprocess.run(list(command), **kwargs)  # type: ignore[call-overload]
+        output = (result.stdout or "") + (result.stderr or "")
+        if result.returncode == 0 and output.strip():
+            _PROBE_CACHE[key] = result
+        return result
+
+
+def clear_kiro_probe_cache() -> None:
+    """Drop cached probe outputs (e.g. after upgrading kiro-cli in place)."""
+    with _PROBE_CACHE_LOCK:
+        _PROBE_CACHE.clear()
 
 _FLAG_CAPABILITIES = {
     "profile": "--agent",
@@ -304,9 +374,9 @@ def probe_kiro_capabilities(
     engine: KiroEngine,
     requested: Iterable[str],
     *,
-    timeout: float = 5.0,
-    chat_help_timeout: float = 10.0,
-    runner: ProbeRunner = subprocess.run,
+    timeout: Optional[float] = None,
+    chat_help_timeout: Optional[float] = None,
+    runner: Optional[ProbeRunner] = None,
 ) -> KiroCapabilities:
     """Probe the selected engine mechanism and each requested wrapper feature.
 
@@ -314,7 +384,16 @@ def probe_kiro_capabilities(
     receives a closed stdin so the probe cannot enter interactive mode, and its
     timeout is independently configurable because wrapper startup can be slower
     than the root command.
+
+    When ``runner`` is omitted, the real ``kiro-cli`` is run and successful
+    outputs are cached per binary fingerprint (see ``_cached_subprocess_run``).
     """
+    if timeout is None:
+        timeout = DEFAULT_PROBE_TIMEOUT
+    if chat_help_timeout is None:
+        chat_help_timeout = DEFAULT_CHAT_HELP_TIMEOUT
+    if runner is None:
+        runner = _cached_subprocess_run
     root_help_result = _run(runner, ("kiro-cli", "--help"), timeout, engine)
     root_help_output = (root_help_result.stdout or "") + "\n" + (root_help_result.stderr or "")
     chat_help_result = _run(
