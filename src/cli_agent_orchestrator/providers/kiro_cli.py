@@ -1087,6 +1087,36 @@ class KiroCliProvider(BaseProvider):
         final_answer = re.sub(CONTROL_CHAR_PATTERN, "", final_answer)
         return final_answer.strip()
 
+    def _extract_tui_237_message(self, lines: list[str], frame_top: int) -> str | None:
+        """Extract a reply rendered above the input frame (Kiro 2.37+, no Credits line).
+
+        The reply is the last bullet row that is not a tool or reasoning row,
+        running to the next bullet row or the top of the input frame.
+        """
+        reply_start = None
+        for i in range(frame_top - 1, -1, -1):
+            if re.search(TUI_225_REPLY_PATTERN, lines[i]) and not self._is_tui_225_chrome_row(
+                lines, i, frame_top
+            ):
+                reply_start = i
+                break
+        if reply_start is None:
+            return None
+        reply_end = next(
+            (
+                i
+                for i in range(reply_start + 1, frame_top)
+                if re.search(TUI_225_REPLY_PATTERN, lines[i])
+            ),
+            frame_top,
+        )
+        response_lines = lines[reply_start:reply_end]
+        response_lines[0] = re.sub(r"^•\s+", "", response_lines[0], count=1)
+        final_answer = "\n".join(response_lines).strip()
+        final_answer = re.sub(ESCAPE_SEQUENCE_PATTERN, "", final_answer)
+        final_answer = re.sub(CONTROL_CHAR_PATTERN, "", final_answer)
+        return final_answer.strip() or None
+
     @staticmethod
     def _is_tui_225_chrome_row(lines: list[str], index: int, end: int) -> bool:
         """Return True when the bullet row at ``index`` is a tool or reasoning row."""
@@ -1162,6 +1192,18 @@ class KiroCliProvider(BaseProvider):
                             if re.search(TUI_SEPARATOR_PATTERN, lines[i].strip()):
                                 start_separator_idx = i
                                 break
+
+                    # Kiro 2.37+ prints the reply above the input frame as a
+                    # bullet row; the frame itself only holds the status band.
+                    frame_top = (
+                        start_separator_idx
+                        if start_separator_idx is not None
+                        else end_separator_idx
+                    )
+                    if frame_top is not None:
+                        reply = self._extract_tui_237_message(lines, frame_top)
+                        if reply:
+                            return reply
 
                     if start_separator_idx is not None and end_separator_idx is not None:
                         content_lines = lines[start_separator_idx + 1 : end_separator_idx]
